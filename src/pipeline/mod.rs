@@ -14,6 +14,7 @@ pub const MAX_INPUT_BYTES: usize = 25 * 1024 * 1024;
 pub const MAX_INPUT_PIXELS: u64 = 100_000_000;
 pub const OUTPUT_JPEG_QUALITY: u8 = 94;
 pub const PREVIEW_JPEG_QUALITY: u8 = 85;
+pub const ORIGINAL_PREVIEW_JPEG_QUALITY: u8 = 88;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Orientation {
@@ -159,5 +160,45 @@ pub fn process_image(input: &[u8], opts: &ProcessOptions) -> Result<ProcessedIma
         width: prepared.width,
         height: prepared.height,
         crop: prepared.crop,
+    })
+}
+
+/// Decodes and EXIF-orients the input image without cropping or color/tone edits,
+/// downscaling only when the longest edge exceeds `FRAME_LONG_EDGE`, and encodes as
+/// sRGB 4:4:4 JPEG for browser fallback display.
+pub fn render_original_preview(input: &[u8]) -> Result<ProcessedImage, PipelineError> {
+    let oriented = decode::decode_and_orient(input)?;
+    let (src_w, src_h) = oriented.dimensions();
+    let max_edge = src_w.max(src_h);
+    let img = if max_edge > FRAME_LONG_EDGE {
+        let scale = FRAME_LONG_EDGE as f64 / max_edge as f64;
+        let (dst_w, dst_h) = if src_w >= src_h {
+            (
+                FRAME_LONG_EDGE,
+                ((src_h as f64 * scale).round() as u32).max(1),
+            )
+        } else {
+            (
+                ((src_w as f64 * scale).round() as u32).max(1),
+                FRAME_LONG_EDGE,
+            )
+        };
+        crop::resize_rgb(oriented, dst_w, dst_h)?
+    } else {
+        oriented
+    };
+    let width = img.width();
+    let height = img.height();
+    let jpeg_bytes = encode_jpeg_444(&img, ORIGINAL_PREVIEW_JPEG_QUALITY)?;
+    Ok(ProcessedImage {
+        jpeg_bytes,
+        width,
+        height,
+        crop: CropRect {
+            x: 0.0,
+            y: 0.0,
+            w: 1.0,
+            h: 1.0,
+        },
     })
 }

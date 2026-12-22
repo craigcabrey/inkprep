@@ -766,6 +766,12 @@ body {
   font-weight: 500;
 }
 
+.crop-error.is-status {
+  border-color: var(--border);
+  background: var(--surface);
+  color: var(--muted);
+}
+
 .zoom-row {
   display: flex;
   align-items: center;

@@ -105,8 +105,21 @@
 
   function revokeAllItemUrls(item) {
     revokeItemUrl(item, 'originalUrl');
+    revokeItemUrl(item, 'originalFallbackUrl');
     revokeItemUrl(item, 'resultUrl');
     revokeItemUrl(item, 'previewUrl');
+  }
+
+  function originalDisplayUrl(item) {
+    if (!item) return null;
+    return item.originalFallbackUrl || (item.originalLoadFailed ? null : item.originalUrl);
+  }
+
+  function needsOriginalFallback(file) {
+    if (!file) return false;
+    const name = String(file.name || '');
+    const type = String(file.type || '');
+    return /\.(heic|heif|tiff?)$/i.test(name) || /^image\/(heic|heif|tiff)/i.test(type);
   }
 
   function resetAll() {
@@ -117,6 +130,9 @@
       }
       if (item.previewAbortController) {
         item.previewAbortController.abort();
+      }
+      if (item.originalFallbackAbortController) {
+        item.originalFallbackAbortController.abort();
       }
       revokeAllItemUrls(item);
     }
@@ -215,6 +231,12 @@
         id: state.nextId++,
         file,
         originalUrl: URL.createObjectURL(file),
+        originalFallbackBlob: null,
+        originalFallbackUrl: null,
+        originalFallbackLoading: false,
+        originalFallbackError: null,
+        originalFallbackAbortController: null,
+        originalLoadFailed: false,
         resultBlob: null,
         resultUrl: null,
         previewBlob: null,
@@ -358,6 +380,58 @@
         item.previewAbortController = null;
         item.previewRequestKey = null;
         item.previewLoading = false;
+        render();
+      }
+    }
+  }
+
+  async function ensureOriginalFallbackLoaded(item, { silentStart = false } = {}) {
+    if (!item || item.originalFallbackUrl || item.originalFallbackLoading || item.file.size > MAX_FILE_BYTES) {
+      return;
+    }
+
+    const controller = new AbortController();
+    item.originalFallbackAbortController = controller;
+    item.originalFallbackLoading = true;
+    item.originalFallbackError = null;
+    if (!silentStart) {
+      render();
+    }
+
+    try {
+      const fd = new FormData();
+      fd.append('image', item.file, item.file.name || 'photo.jpg');
+      const resp = await fetch('/api/original', {
+        method: 'POST',
+        body: fd,
+        signal: controller.signal,
+      });
+      if (!resp.ok) {
+        throw new Error(await readErrorMessage(resp));
+      }
+      const blob = await resp.blob();
+      if (controller.signal.aborted) {
+        return;
+      }
+      revokeItemUrl(item, 'originalFallbackUrl');
+      item.originalFallbackBlob = blob;
+      item.originalFallbackUrl = URL.createObjectURL(blob);
+      item.originalFallbackError = null;
+
+      if (state.cropDraft && state.cropDraft.itemId === item.id && !state.cropDraft.loaded) {
+        dom.cropImage.src = item.originalFallbackUrl;
+      }
+    } catch (err) {
+      if (err && err.name === 'AbortError') return;
+      if (controller.signal.aborted) return;
+      item.originalFallbackError = (err && err.message) || "Couldn't load the original photo.";
+      if (state.cropDraft && state.cropDraft.itemId === item.id && !state.cropDraft.loaded) {
+        showCropStatus(item.originalFallbackError, false);
+      }
+    } finally {
+      if (item.originalFallbackAbortController === controller) {
+        item.originalFallbackAbortController = null;
+        item.originalFallbackLoading = false;
         render();
       }
     }
@@ -602,8 +676,36 @@
     dom.singleError.hidden = true;
 
     if (state.displayMode === 'before') {
-      dom.singleImage.src = item.originalUrl;
-      dom.singleImage.hidden = false;
+      if (
+        (needsOriginalFallback(item.file) || item.originalLoadFailed) &&
+        !item.originalFallbackUrl &&
+        !item.originalFallbackError &&
+        !item.originalFallbackLoading &&
+        item.file.size <= MAX_FILE_BYTES
+      ) {
+        ensureOriginalFallbackLoaded(item, { silentStart: true });
+      }
+      const displayUrl = originalDisplayUrl(item);
+      if (item.originalFallbackLoading) {
+        dom.singleImage.hidden = true;
+        dom.singleLoadingText.textContent = 'Loading original photo…';
+        dom.singleLoading.hidden = false;
+      } else if (item.originalFallbackError) {
+        dom.singleImage.hidden = true;
+        dom.singleErrorText.textContent = item.originalFallbackError;
+        dom.singleError.hidden = false;
+      } else if (displayUrl) {
+        if (dom.singleImage.src !== displayUrl) {
+          dom.singleImage.src = displayUrl;
+        }
+        dom.singleImage.hidden = false;
+      } else {
+        dom.singleImage.hidden = true;
+        dom.singleErrorText.textContent = item.file.size > MAX_FILE_BYTES
+          ? 'This photo is larger than the 25 MB limit.'
+          : "Couldn't load the original photo.";
+        dom.singleError.hidden = false;
+      }
     } else if (item.status === 'queued' || item.status === 'processing') {
       if (item.resultUrl) {
         dom.singleImage.src = item.resultUrl;
@@ -693,7 +795,20 @@
       const img = document.createElement('img');
       img.className = 'photo-thumb-img';
       img.alt = item.file.name;
-      img.src = item.resultUrl || item.originalUrl;
+      const thumbUrl = item.resultUrl || originalDisplayUrl(item);
+      if (thumbUrl) {
+        img.src = thumbUrl;
+      } else {
+        img.hidden = true;
+      }
+      img.onerror = () => {
+        if (item.resultUrl || img.dataset.fallbackTried) return;
+        img.dataset.fallbackTried = '1';
+        if (!item.originalFallbackUrl && !item.originalLoadFailed) {
+          item.originalLoadFailed = true;
+          ensureOriginalFallbackLoaded(item);
+        }
+      };
       thumbBtn.appendChild(img);
 
       if (item.status === 'processing' || item.status === 'queued') {
@@ -826,6 +941,18 @@
       : 'Switch to 3:4 portrait';
   }
 
+  function showCropStatus(message, isStatus = false) {
+    if (!message) {
+      dom.cropError.hidden = true;
+      dom.cropError.textContent = '';
+      dom.cropError.classList.remove('is-status');
+      return;
+    }
+    dom.cropError.textContent = message;
+    dom.cropError.classList.toggle('is-status', isStatus);
+    dom.cropError.hidden = false;
+  }
+
   function openCropModal() {
     const item = getActiveItem();
     if (!item) return;
@@ -849,8 +976,7 @@
     dom.btnCropApply.disabled = true;
     dom.btnCropRotate.disabled = true;
     dom.cropBox.hidden = true;
-    dom.cropError.hidden = true;
-    dom.cropError.textContent = '';
+    showCropStatus('');
 
     dom.cropImage.onload = () => {
       if (!state.cropDraft || state.cropDraft.itemId !== item.id) return;
@@ -864,8 +990,7 @@
       state.cropDraft.natH = natH;
       state.cropDraft.loaded = true;
       dom.cropBox.hidden = false;
-      dom.cropError.hidden = true;
-      dom.cropError.textContent = '';
+      showCropStatus('');
       dom.btnCropApply.disabled = false;
       dom.btnCropRotate.disabled = false;
 
@@ -887,12 +1012,31 @@
       dom.cropBox.hidden = true;
       dom.btnCropApply.disabled = true;
       dom.btnCropRotate.disabled = true;
-      dom.cropError.textContent = "Couldn't load the original image for cropping. Try closing this dialog or using a JPEG/PNG photo.";
-      dom.cropError.hidden = false;
+      if (!item.originalFallbackUrl && !item.originalLoadFailed && item.file.size <= MAX_FILE_BYTES) {
+        item.originalLoadFailed = true;
+        showCropStatus('Loading original photo for cropping…', true);
+        ensureOriginalFallbackLoaded(item);
+        return;
+      }
+      showCropStatus("Couldn't load the original image for cropping. Try closing this dialog or using a JPEG/PNG photo.", false);
     };
 
-    dom.cropImage.src = item.originalUrl;
     dom.cropModal.hidden = false;
+    const needsFallback = needsOriginalFallback(item.file) || item.originalLoadFailed;
+    if (item.originalFallbackUrl) {
+      dom.cropImage.src = item.originalFallbackUrl;
+    } else if (needsFallback) {
+      if (item.originalFallbackError) {
+        showCropStatus(item.originalFallbackError, false);
+      } else if (item.file.size > MAX_FILE_BYTES) {
+        showCropStatus('This photo is larger than the 25 MB limit.', false);
+      } else {
+        showCropStatus('Loading original photo for cropping…', true);
+        ensureOriginalFallbackLoaded(item);
+      }
+    } else {
+      dom.cropImage.src = item.originalUrl;
+    }
   }
 
   function closeCropModal() {
@@ -901,8 +1045,7 @@
     dom.cropImage.onload = null;
     dom.cropImage.onerror = null;
     dom.cropImage.removeAttribute('src');
-    dom.cropError.hidden = true;
-    dom.cropError.textContent = '';
+    showCropStatus('');
     dom.cropBox.hidden = false;
     dom.btnCropApply.disabled = true;
     dom.btnCropRotate.disabled = true;
@@ -1048,10 +1191,30 @@
       triggerBlobDownload(item.resultBlob, outputFilename(item));
     }
   });
+  dom.singleImage.onerror = () => {
+    if (state.view !== 'single' || state.displayMode !== 'before') return;
+    const item = getActiveItem();
+    if (!item) return;
+    if (!item.originalFallbackUrl && !item.originalLoadFailed) {
+      item.originalLoadFailed = true;
+      ensureOriginalFallbackLoaded(item);
+      return;
+    }
+    if (item.originalFallbackUrl && !item.originalFallbackError) {
+      item.originalFallbackError = "Couldn't load the original photo.";
+      renderSingle();
+    }
+  };
+
   dom.btnSingleRetry.addEventListener('click', () => {
     const item = getActiveItem();
     if (!item) return;
-    if (state.displayMode === 'preview' && item.status === 'ready') {
+    if (state.displayMode === 'before') {
+      item.originalFallbackError = null;
+      revokeItemUrl(item, 'originalFallbackUrl');
+      item.originalFallbackBlob = null;
+      ensureOriginalFallbackLoaded(item);
+    } else if (state.displayMode === 'preview' && item.status === 'ready') {
       item.previewError = null;
       ensurePreviewLoaded(item);
     } else {

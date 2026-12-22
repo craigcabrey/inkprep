@@ -57,6 +57,7 @@ pub fn build_app_router(state: AppState) -> Router {
         .route("/favicon.svg", get(serve_favicon))
         .route("/api/process", post(handle_process))
         .route("/api/preview", post(handle_preview))
+        .route("/api/original", post(handle_original))
         .layer(DefaultBodyLimit::max(body_limit))
         .layer(middleware::from_fn_with_state(
             auth_state,
@@ -217,6 +218,44 @@ async fn handle_preview(State(state): State<AppState>, multipart: Multipart) -> 
     jpeg_response(jpeg_bytes, width, height, crop, None)
 }
 
+async fn handle_original(State(state): State<AppState>, multipart: Multipart) -> Response {
+    let parsed = match parse_multipart_fields(multipart, state.max_input_bytes, false).await {
+        Ok(p) => p,
+        Err(resp) => return resp,
+    };
+
+    let _permit = match state.semaphore.clone().acquire_owned().await {
+        Ok(p) => p,
+        Err(_) => {
+            return json_error(StatusCode::SERVICE_UNAVAILABLE, "Server is shutting down.");
+        }
+    };
+
+    let bytes = parsed.bytes;
+    let result =
+        tokio::task::spawn_blocking(move || pipeline::render_original_preview(&bytes)).await;
+
+    let rendered = match result {
+        Ok(Ok(img)) => img,
+        Ok(Err(err)) => return pipeline_error_response(err),
+        Err(join_err) => {
+            error!(error = %join_err, "original preview rendering task failed");
+            return json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Failed to render original photo preview.",
+            );
+        }
+    };
+
+    jpeg_response(
+        rendered.jpeg_bytes,
+        rendered.width,
+        rendered.height,
+        rendered.crop,
+        None,
+    )
+}
+
 struct ParsedUpload {
     bytes: Vec<u8>,
     filename_stem: String,
@@ -224,8 +263,16 @@ struct ParsedUpload {
 }
 
 async fn parse_multipart(
+    multipart: Multipart,
+    max_input_bytes: usize,
+) -> Result<ParsedUpload, Response> {
+    parse_multipart_fields(multipart, max_input_bytes, true).await
+}
+
+async fn parse_multipart_fields(
     mut multipart: Multipart,
     max_input_bytes: usize,
+    parse_opts: bool,
 ) -> Result<ParsedUpload, Response> {
     let mut image_bytes: Option<Vec<u8>> = None;
     let mut filename_stem = "photo".to_owned();
@@ -264,14 +311,14 @@ async fn parse_multipart(
                 }
                 image_bytes = Some(data.to_vec());
             }
-            "orientation" => {
+            "orientation" if parse_opts => {
                 let text = field
                     .text()
                     .await
                     .map_err(|err| json_error(StatusCode::BAD_REQUEST, &err.to_string()))?;
                 orientation = parse_orientation(&text)?;
             }
-            "crop" => {
+            "crop" if parse_opts => {
                 let text = field
                     .text()
                     .await
@@ -279,7 +326,7 @@ async fn parse_multipart(
                 crop = parse_crop(&text)?;
             }
             _ => {
-                // Ignore unknown fields gracefully.
+                // Ignore unknown or unneeded fields gracefully.
             }
         }
     }

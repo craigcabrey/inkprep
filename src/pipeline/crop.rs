@@ -299,11 +299,23 @@ pub fn crop_and_resize(
         imageops::crop_imm(src, px, py, pw, ph).to_image()
     };
 
-    if pw == dst_w && ph == dst_h {
-        return Ok(cropped);
+    resize_rgb(cropped, dst_w, dst_h)
+}
+
+/// Resizes `src` using Lanczos3 to exact `(dst_w, dst_h)`.
+pub fn resize_rgb(src: RgbImage, dst_w: u32, dst_h: u32) -> Result<RgbImage, PipelineError> {
+    if dst_w == 0 || dst_h == 0 {
+        return Err(PipelineError::InvalidDimensions {
+            width: dst_w,
+            height: dst_h,
+        });
+    }
+    let (src_w, src_h) = src.dimensions();
+    if src_w == dst_w && src_h == dst_h {
+        return Ok(src);
     }
 
-    let src_image = Image::from_vec_u8(pw, ph, cropped.into_raw(), PixelType::U8x3)
+    let src_image = Image::from_vec_u8(src_w, src_h, src.into_raw(), PixelType::U8x3)
         .map_err(|e| PipelineError::ResizeError(e.to_string()))?;
     let mut dst_image = Image::new(dst_w, dst_h, PixelType::U8x3);
     let mut resizer = Resizer::new();

@@ -730,3 +730,162 @@ async fn process_error_cases_return_clean_json() {
         .unwrap();
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
 }
+
+#[tokio::test]
+async fn original_endpoint_preserves_aspect_and_skips_enhancement() {
+    let app = app_with_mode(AuthMode::Disabled);
+
+    // Solid mid-muted color where Aura enhancement (tone curve + CLAHE + vibrance) would shift values.
+    let src_rgb = [140u8, 105u8, 90u8];
+    let mut small_img = RgbImage::new(400, 200);
+    for px in small_img.pixels_mut() {
+        *px = Rgb(src_rgb);
+    }
+    let mut small_png = Vec::new();
+    small_img
+        .write_to(&mut Cursor::new(&mut small_png), ImageFormat::Png)
+        .expect("encode small solid PNG");
+
+    // 400x200 stays 400x200, no content-disposition, no-store, RGB closely matches input.
+    let (ctype, body) = build_multipart(vec![(
+        "image",
+        Some(("sample.heic", "image/heic")),
+        small_png.clone(),
+    )]);
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/original")
+                .header(header::CONTENT_TYPE, ctype)
+                .body(Body::from(body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(
+        resp.headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok()),
+        Some("image/jpeg")
+    );
+    assert_eq!(
+        resp.headers()
+            .get(header::CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok()),
+        Some("no-store")
+    );
+    assert_eq!(
+        resp.headers()
+            .get("x-inkprep-width")
+            .and_then(|v| v.to_str().ok()),
+        Some("400")
+    );
+    assert_eq!(
+        resp.headers()
+            .get("x-inkprep-height")
+            .and_then(|v| v.to_str().ok()),
+        Some("200")
+    );
+    assert!(resp.headers().get(header::CONTENT_DISPOSITION).is_none());
+
+    let orig_bytes = body_bytes(resp).await;
+    let decoded = image::load_from_memory(&orig_bytes)
+        .expect("decode original JPEG")
+        .to_rgb8();
+    assert_eq!(decoded.dimensions(), (400, 200));
+    let center = decoded.get_pixel(200, 100);
+    for ch in 0..3 {
+        let diff = (center[ch] as i32 - src_rgb[ch] as i32).abs();
+        assert!(
+            diff <= 3,
+            "channel {ch} shifted too much in /api/original: got {}, expected {}",
+            center[ch],
+            src_rgb[ch]
+        );
+    }
+
+    // 2400x1200 downscales to 1600x800 preserving 2:1 aspect ratio.
+    let large_png = synthetic_png(2400, 1200);
+    let (ctype, body) = build_multipart(vec![(
+        "image",
+        Some(("wide.tiff", "image/tiff")),
+        large_png,
+    )]);
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/original")
+                .header(header::CONTENT_TYPE, ctype)
+                .body(Body::from(body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(
+        resp.headers()
+            .get("x-inkprep-width")
+            .and_then(|v| v.to_str().ok()),
+        Some("1600")
+    );
+    assert_eq!(
+        resp.headers()
+            .get("x-inkprep-height")
+            .and_then(|v| v.to_str().ok()),
+        Some("800")
+    );
+    let decoded = image::load_from_memory(&body_bytes(resp).await).expect("decode downscaled JPEG");
+    assert_eq!(decoded.width(), 1600);
+    assert_eq!(decoded.height(), 800);
+
+    // 1200x2400 portrait downscales to 800x1600 preserving 1:2 aspect ratio.
+    let tall_png = synthetic_png(1200, 2400);
+    let (ctype, body) = build_multipart(vec![("image", Some(("tall.png", "image/png")), tall_png)]);
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/original")
+                .header(header::CONTENT_TYPE, ctype)
+                .body(Body::from(body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(
+        resp.headers()
+            .get("x-inkprep-width")
+            .and_then(|v| v.to_str().ok()),
+        Some("800")
+    );
+    assert_eq!(
+        resp.headers()
+            .get("x-inkprep-height")
+            .and_then(|v| v.to_str().ok()),
+        Some("1600")
+    );
+
+    // Missing image field -> 400 JSON error.
+    let (ctype, body) = build_multipart(vec![("note", None, b"no-image".to_vec())]);
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/original")
+                .header(header::CONTENT_TYPE, ctype)
+                .body(Body::from(body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    let json: Value = serde_json::from_slice(&body_bytes(resp).await).unwrap();
+    assert!(json["error"].is_string());
+}
