@@ -755,6 +755,17 @@ body {
   gap: 12px;
 }
 
+.crop-error {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid #E7C4BC;
+  background: var(--error-bg);
+  color: var(--error);
+  font-size: 0.88rem;
+  font-weight: 500;
+}
+
 .zoom-row {
   display: flex;
   align-items: center;

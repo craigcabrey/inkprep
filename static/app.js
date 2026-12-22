@@ -58,6 +58,7 @@
     cropStage: $('crop-stage'),
     cropImage: $('crop-image'),
     cropBox: $('crop-box'),
+    cropError: $('crop-error'),
     cropZoom: $('crop-zoom'),
     cropZoomValue: $('crop-zoom-value'),
     btnCropRotate: $('btn-crop-rotate'),
@@ -113,6 +114,9 @@
     for (const item of state.items) {
       if (item.abortController) {
         item.abortController.abort();
+      }
+      if (item.previewAbortController) {
+        item.previewAbortController.abort();
       }
       revokeAllItemUrls(item);
     }
@@ -216,8 +220,10 @@
         previewBlob: null,
         previewUrl: null,
         previewKey: null,
+        previewRequestKey: null,
         previewLoading: false,
         previewError: null,
+        previewAbortController: null,
         orientation: 'auto',
         crop: null,
         appliedCrop: null,
@@ -251,11 +257,17 @@
     if (item.abortController) {
       item.abortController.abort();
     }
+    if (item.previewAbortController) {
+      item.previewAbortController.abort();
+      item.previewAbortController = null;
+    }
     const controller = new AbortController();
     item.abortController = controller;
     item.status = 'processing';
     item.error = null;
     item.previewError = null;
+    item.previewLoading = false;
+    item.previewRequestKey = null;
     // Invalidate stale E-Ink preview when re-processing.
     revokeItemUrl(item, 'previewUrl');
     item.previewBlob = null;
@@ -308,8 +320,14 @@
     if (!item || item.status !== 'ready') return;
     const key = cropKey(item);
     if (item.previewUrl && item.previewKey === key) return;
-    if (item.previewLoading) return;
+    if (item.previewLoading && item.previewRequestKey === key) return;
 
+    if (item.previewAbortController) {
+      item.previewAbortController.abort();
+    }
+    const controller = new AbortController();
+    item.previewAbortController = controller;
+    item.previewRequestKey = key;
     item.previewLoading = true;
     item.previewError = null;
     render();
@@ -318,23 +336,30 @@
       const resp = await fetch('/api/preview', {
         method: 'POST',
         body: buildFormData(item),
+        signal: controller.signal,
       });
       if (!resp.ok) {
         throw new Error(await readErrorMessage(resp));
       }
       const blob = await resp.blob();
-      if (cropKey(item) !== key) {
-        return; // Crop changed while preview was in flight.
+      if (controller.signal.aborted || cropKey(item) !== key) {
+        return; // Aborted, reset, or crop changed while preview was in flight.
       }
       revokeItemUrl(item, 'previewUrl');
       item.previewBlob = blob;
       item.previewUrl = URL.createObjectURL(blob);
       item.previewKey = key;
     } catch (err) {
+      if (err && err.name === 'AbortError') return;
+      if (controller.signal.aborted || cropKey(item) !== key) return;
       item.previewError = (err && err.message) || 'Could not load E-Ink preview.';
     } finally {
-      item.previewLoading = false;
-      render();
+      if (item.previewAbortController === controller) {
+        item.previewAbortController = null;
+        item.previewRequestKey = null;
+        item.previewLoading = false;
+        render();
+      }
     }
   }
 
@@ -379,7 +404,7 @@
     document.body.appendChild(a);
     a.click();
     a.remove();
-    window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+    window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
   }
 
   async function savePhoto(item) {
@@ -428,13 +453,15 @@
   async function buildStoreZip(entries) {
     const encoder = new TextEncoder();
     const { dosDate, dosTime } = dosDateTime();
+    const buffers = await Promise.all(entries.map((entry) => entry.blob.arrayBuffer()));
     const parts = [];
     const centralDir = [];
     let offset = 0;
 
-    for (const entry of entries) {
+    for (let i = 0; i < entries.length; i++) {
+      const entry = entries[i];
       const nameBytes = encoder.encode(entry.name);
-      const data = new Uint8Array(await entry.blob.arrayBuffer());
+      const data = new Uint8Array(buffers[i]);
       const checksum = crc32(data);
 
       const local = new Uint8Array(30 + nameBytes.length);
@@ -508,13 +535,17 @@
     dom.btnDownloadZip.textContent = 'Building zip…';
 
     try {
-      const used = new Map();
+      const used = new Set();
       const entries = ready.map((it) => {
         const stem = sanitizeStem(it.file.name);
-        const count = (used.get(stem) || 0) + 1;
-        used.set(stem, count);
-        const name = count === 1 ? `${stem}-aura.jpg` : `${stem}-${count}-aura.jpg`;
-        return { name, blob: it.resultBlob };
+        let candidate = `${stem}-aura.jpg`;
+        let suffix = 2;
+        while (used.has(candidate)) {
+          candidate = `${stem}-${suffix}-aura.jpg`;
+          suffix += 1;
+        }
+        used.add(candidate);
+        return { name: candidate, blob: it.resultBlob };
       });
       const zipBlob = await buildStoreZip(entries);
       triggerBlobDownload(zipBlob, 'inkprep-aura-photos.zip');
@@ -758,7 +789,7 @@
 
   function layoutCropStage() {
     const draft = state.cropDraft;
-    if (!draft) return;
+    if (!draft || !draft.loaded) return;
 
     const vpRect = dom.cropViewport.getBoundingClientRect();
     const availW = Math.max(120, vpRect.width - 32);
@@ -782,7 +813,7 @@
 
   function updateCropBox() {
     const draft = state.cropDraft;
-    if (!draft) return;
+    if (!draft || !draft.loaded) return;
     const rect = currentDraftRect(draft);
     dom.cropBox.style.left = `${rect.x * 100}%`;
     dom.cropBox.style.top = `${rect.y * 100}%`;
@@ -805,8 +836,9 @@
 
     state.cropDraft = {
       itemId: item.id,
-      natW: 4,
-      natH: 3,
+      natW: 0,
+      natH: 0,
+      loaded: false,
       orientation: initialOrientation,
       zoom: 1,
       cx: 0.5,
@@ -814,12 +846,28 @@
       dragging: null,
     };
 
+    dom.btnCropApply.disabled = true;
+    dom.btnCropRotate.disabled = true;
+    dom.cropBox.hidden = true;
+    dom.cropError.hidden = true;
+    dom.cropError.textContent = '';
+
     dom.cropImage.onload = () => {
       if (!state.cropDraft || state.cropDraft.itemId !== item.id) return;
-      const natW = dom.cropImage.naturalWidth || 4;
-      const natH = dom.cropImage.naturalHeight || 3;
+      const natW = dom.cropImage.naturalWidth;
+      const natH = dom.cropImage.naturalHeight;
+      if (!natW || !natH) {
+        dom.cropImage.onerror();
+        return;
+      }
       state.cropDraft.natW = natW;
       state.cropDraft.natH = natH;
+      state.cropDraft.loaded = true;
+      dom.cropBox.hidden = false;
+      dom.cropError.hidden = true;
+      dom.cropError.textContent = '';
+      dom.btnCropApply.disabled = false;
+      dom.btnCropRotate.disabled = false;
 
       const base = item.crop || item.appliedCrop;
       if (base && base.w > 0 && base.h > 0) {
@@ -833,21 +881,37 @@
       layoutCropStage();
     };
 
+    dom.cropImage.onerror = () => {
+      if (!state.cropDraft || state.cropDraft.itemId !== item.id) return;
+      state.cropDraft.loaded = false;
+      dom.cropBox.hidden = true;
+      dom.btnCropApply.disabled = true;
+      dom.btnCropRotate.disabled = true;
+      dom.cropError.textContent = "Couldn't load the original image for cropping. Try closing this dialog or using a JPEG/PNG photo.";
+      dom.cropError.hidden = false;
+    };
+
     dom.cropImage.src = item.originalUrl;
     dom.cropModal.hidden = false;
-    window.requestAnimationFrame(layoutCropStage);
   }
 
   function closeCropModal() {
     state.cropDraft = null;
     dom.cropModal.hidden = true;
     dom.cropImage.onload = null;
+    dom.cropImage.onerror = null;
+    dom.cropImage.removeAttribute('src');
+    dom.cropError.hidden = true;
+    dom.cropError.textContent = '';
+    dom.cropBox.hidden = false;
+    dom.btnCropApply.disabled = true;
+    dom.btnCropRotate.disabled = true;
   }
 
   // Dragging crop box with Pointer Events
   dom.cropBox.addEventListener('pointerdown', (e) => {
     const draft = state.cropDraft;
-    if (!draft) return;
+    if (!draft || !draft.loaded) return;
     e.preventDefault();
     dom.cropBox.setPointerCapture(e.pointerId);
     const stageRect = dom.cropStage.getBoundingClientRect();
@@ -882,13 +946,13 @@
   dom.cropBox.addEventListener('pointercancel', endCropDrag);
 
   dom.cropZoom.addEventListener('input', () => {
-    if (!state.cropDraft) return;
+    if (!state.cropDraft || !state.cropDraft.loaded) return;
     state.cropDraft.zoom = Math.min(2.5, Math.max(1, Number.parseFloat(dom.cropZoom.value) || 1));
     updateCropBox();
   });
 
   dom.btnCropRotate.addEventListener('click', () => {
-    if (!state.cropDraft) return;
+    if (!state.cropDraft || !state.cropDraft.loaded) return;
     state.cropDraft.orientation = state.cropDraft.orientation === 'portrait' ? 'landscape' : 'portrait';
     updateCropBox();
   });
@@ -905,8 +969,11 @@
   dom.btnCropApply.addEventListener('click', () => {
     const draft = state.cropDraft;
     const item = getActiveItem();
-    if (!draft || !item) {
+    if (!item) {
       closeCropModal();
+      return;
+    }
+    if (!draft || !draft.loaded) {
       return;
     }
     const rect = currentDraftRect(draft);
@@ -924,7 +991,7 @@
     }
   });
   window.addEventListener('resize', () => {
-    if (state.cropDraft) layoutCropStage();
+    if (state.cropDraft && state.cropDraft.loaded) layoutCropStage();
   });
   window.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && state.cropDraft) {

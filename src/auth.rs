@@ -11,7 +11,7 @@ use axum::response::{Html, IntoResponse, Response};
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header};
 use serde::Deserialize;
 use serde_json::json;
-use tokio::sync::RwLock;
+use tokio::sync::{Mutex, RwLock};
 use tracing::{debug, warn};
 
 const CF_ACCESS_HEADER: &str = "cf-access-jwt-assertion";
@@ -144,11 +144,16 @@ struct CachedJwks {
     fetched_at: Instant,
 }
 
+struct RefreshState {
+    last_attempt: Option<Instant>,
+    last_fetch_error: Option<String>,
+}
+
 pub struct AuthState {
     mode: AuthMode,
     client: reqwest::Client,
     cache: RwLock<Option<CachedJwks>>,
-    last_refresh_attempt: RwLock<Option<Instant>>,
+    refresh_lock: Mutex<RefreshState>,
 }
 
 impl AuthState {
@@ -161,7 +166,10 @@ impl AuthState {
             mode,
             client,
             cache: RwLock::new(None),
-            last_refresh_attempt: RwLock::new(None),
+            refresh_lock: Mutex::new(RefreshState {
+                last_attempt: None,
+                last_fetch_error: None,
+            }),
         }
     }
 
@@ -181,37 +189,77 @@ impl AuthState {
             }
         }
 
-        // Slow path: refresh JWKS under write lock with rate-limiting.
-        let mut cache_guard = self.cache.write().await;
-        if let Some(cached) = cache_guard.as_ref()
-            && cached.fetched_at.elapsed() < JWKS_TTL
-            && let Some(key) = cached.keys.get(kid)
+        // Slow path: serialize JWKS refreshes with a dedicated mutex so cache.write()
+        // is never held across the network fetch.
+        let mut refresh = self.refresh_lock.lock().await;
+
+        // Double-check cache in case another task just refreshed it.
+        let stale_key = {
+            let guard = self.cache.read().await;
+            if let Some(cached) = guard.as_ref() {
+                if let Some(key) = cached.keys.get(kid) {
+                    if cached.fetched_at.elapsed() < JWKS_TTL {
+                        return Ok(key.clone());
+                    }
+                    Some(key.clone())
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        };
+
+        // Respect 30s cooldown on repeated refreshes while preserving error distinction.
+        if let Some(last) = refresh.last_attempt
+            && last.elapsed() < JWKS_MIN_REFRESH_INTERVAL
         {
-            return Ok(key.clone());
+            if let Some(ref fetch_err) = refresh.last_fetch_error {
+                if let Some(key) = stale_key {
+                    warn!(
+                        kid = %kid,
+                        error = %fetch_err,
+                        "JWKS refresh in cooldown after fetch failure; falling back to stale cached key"
+                    );
+                    return Ok(key);
+                }
+                return Err(AuthError::JwksFetch(fetch_err.clone()));
+            }
+            return Err(AuthError::UnknownKeyId);
         }
 
-        {
-            let attempt_guard = self.last_refresh_attempt.read().await;
-            if let Some(last) = *attempt_guard
-                && last.elapsed() < JWKS_MIN_REFRESH_INTERVAL
-            {
-                return Err(AuthError::UnknownKeyId);
+        refresh.last_attempt = Some(Instant::now());
+
+        match self.fetch_jwks(jwks_url).await {
+            Ok(keys) => {
+                refresh.last_fetch_error = None;
+                let found = keys.get(kid).cloned();
+                {
+                    let mut cache_guard = self.cache.write().await;
+                    *cache_guard = Some(CachedJwks {
+                        keys,
+                        fetched_at: Instant::now(),
+                    });
+                }
+                found.ok_or(AuthError::UnknownKeyId)
+            }
+            Err(err) => {
+                let msg = match &err {
+                    AuthError::JwksFetch(m) => m.clone(),
+                    other => other.reason().to_owned(),
+                };
+                refresh.last_fetch_error = Some(msg.clone());
+                if let Some(key) = stale_key {
+                    warn!(
+                        kid = %kid,
+                        error = %msg,
+                        "JWKS refresh failed; falling back to stale cached key"
+                    );
+                    return Ok(key);
+                }
+                Err(err)
             }
         }
-
-        {
-            let mut attempt_guard = self.last_refresh_attempt.write().await;
-            *attempt_guard = Some(Instant::now());
-        }
-
-        let keys = self.fetch_jwks(jwks_url).await?;
-        let found = keys.get(kid).cloned();
-        *cache_guard = Some(CachedJwks {
-            keys,
-            fetched_at: Instant::now(),
-        });
-
-        found.ok_or(AuthError::UnknownKeyId)
     }
 
     async fn fetch_jwks(&self, jwks_url: &str) -> Result<HashMap<String, DecodingKey>, AuthError> {
@@ -366,7 +414,15 @@ pub async fn require_cf_access(
 ) -> Response {
     match auth.mode() {
         AuthMode::Disabled => next.run(req).await,
-        AuthMode::Unconfigured => unconfigured_response(&req),
+        AuthMode::Unconfigured => {
+            if req.method() == Method::GET
+                && matches!(req.uri().path(), "/style.css" | "/favicon.svg")
+            {
+                next.run(req).await
+            } else {
+                unconfigured_response(&req)
+            }
+        }
         AuthMode::Enforced {
             team_domain,
             aud,

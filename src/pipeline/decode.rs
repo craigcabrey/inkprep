@@ -104,26 +104,50 @@ fn decode_heif(input: &[u8]) -> Result<RgbImage, PipelineError> {
     let handle = ctx
         .primary_image_handle()
         .map_err(|e| PipelineError::DecodeError(e.to_string()))?;
-    let w = handle.width();
-    let h = handle.height();
-    validate_dimensions(w, h)?;
+    validate_dimensions(handle.width(), handle.height())?;
+
+    let has_alpha = handle.has_alpha_channel();
+    let chroma = if has_alpha {
+        RgbChroma::Rgba
+    } else {
+        RgbChroma::Rgb
+    };
+    let channels = if has_alpha { 4usize } else { 3usize };
 
     let lib_heif = LibHeif::new();
     let image = lib_heif
-        .decode(&handle, ColorSpace::Rgb(RgbChroma::Rgb), None)
+        .decode(&handle, ColorSpace::Rgb(chroma), None)
         .map_err(|e| PipelineError::DecodeError(e.to_string()))?;
 
     let planes = image.planes();
     let interleaved = planes.interleaved.ok_or_else(|| {
         PipelineError::DecodeError("HEIC image missing interleaved RGB plane".into())
     })?;
+    let w = interleaved.width;
+    let h = interleaved.height;
+    validate_dimensions(w, h)?;
+
     let stride = interleaved.stride;
     let data = interleaved.data;
-    let row_bytes = (w as usize) * 3;
-    let mut out = Vec::with_capacity(row_bytes * (h as usize));
+    let row_bytes = (w as usize)
+        .checked_mul(channels)
+        .ok_or_else(|| PipelineError::DecodeError("HEIC row size overflow".into()))?;
+    if stride < row_bytes {
+        return Err(PipelineError::DecodeError(
+            "HEIC plane stride smaller than row width".into(),
+        ));
+    }
+    let total_bytes = row_bytes
+        .checked_mul(h as usize)
+        .ok_or_else(|| PipelineError::DecodeError("HEIC buffer size overflow".into()))?;
+    let mut out = Vec::with_capacity(total_bytes);
     for y in 0..(h as usize) {
-        let start = y * stride;
-        let end = start + row_bytes;
+        let start = y
+            .checked_mul(stride)
+            .ok_or_else(|| PipelineError::DecodeError("HEIC plane offset overflow".into()))?;
+        let end = start
+            .checked_add(row_bytes)
+            .ok_or_else(|| PipelineError::DecodeError("HEIC plane offset overflow".into()))?;
         if end > data.len() {
             return Err(PipelineError::DecodeError(
                 "truncated HEIC plane data".into(),
@@ -131,8 +155,16 @@ fn decode_heif(input: &[u8]) -> Result<RgbImage, PipelineError> {
         }
         out.extend_from_slice(&data[start..end]);
     }
-    RgbImage::from_raw(w, h, out)
-        .ok_or_else(|| PipelineError::DecodeError("failed to construct RGB image from HEIC".into()))
+    if has_alpha {
+        let rgba = image::RgbaImage::from_raw(w, h, out).ok_or_else(|| {
+            PipelineError::DecodeError("failed to construct RGBA image from HEIC".into())
+        })?;
+        Ok(to_rgb_over_warm_white(DynamicImage::ImageRgba8(rgba)))
+    } else {
+        RgbImage::from_raw(w, h, out).ok_or_else(|| {
+            PipelineError::DecodeError("failed to construct RGB image from HEIC".into())
+        })
+    }
 }
 
 #[cfg(not(feature = "heif"))]

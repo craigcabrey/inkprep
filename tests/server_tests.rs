@@ -241,6 +241,24 @@ async fn unconfigured_auth_fails_closed_with_503() {
             .contains("text/html")
     );
 
+    // Static assets needed for the setup page should be allowed through with nosniff.
+    for path in ["/style.css", "/favicon.svg"] {
+        let resp_asset = app
+            .clone()
+            .oneshot(Request::builder().uri(path).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(resp_asset.status(), StatusCode::OK, "{path}");
+        assert_eq!(
+            resp_asset
+                .headers()
+                .get(header::X_CONTENT_TYPE_OPTIONS)
+                .and_then(|v| v.to_str().ok()),
+            Some("nosniff"),
+            "{path}"
+        );
+    }
+
     // API request
     let resp_api = app
         .oneshot(
