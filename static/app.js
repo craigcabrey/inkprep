@@ -4,6 +4,7 @@
   const MAX_BATCH = 25;
   const MAX_FILE_BYTES = 25 * 1024 * 1024;
   const BATCH_CONCURRENCY = 2;
+  const SHORTCUT_PROCESS_URL = 'https://ink.craigcabrey.com/api/process';
 
   const state = {
     items: [],
@@ -14,6 +15,9 @@
     queueRunning: false,
     cropDraft: null,
   };
+
+  let batchShareCache = { key: null, supported: false };
+  let copyStatusTimer = null;
 
   // DOM references
   const $ = (id) => document.getElementById(id);
@@ -39,6 +43,7 @@
     tabPreview: $('tab-preview'),
     previewNote: $('preview-note'),
     btnSave: $('btn-save'),
+    saveHint: $('save-hint'),
     btnDownloadLink: $('btn-download-link'),
     btnAdjustCrop: $('btn-adjust-crop'),
     btnPrepAnother: $('btn-prep-another'),
@@ -49,9 +54,17 @@
     batchSubtitle: $('batch-subtitle'),
     batchProgressFill: $('batch-progress-fill'),
     btnBatchAdd: $('btn-batch-add'),
+    btnShareAll: $('btn-share-all'),
     btnDownloadZip: $('btn-download-zip'),
     btnStartOver: $('btn-start-over'),
     batchGrid: $('batch-grid'),
+
+    btnShortcutGuide: $('btn-shortcut-guide'),
+    shortcutModal: $('shortcut-modal'),
+    btnShortcutClose: $('btn-shortcut-close'),
+    btnShortcutDone: $('btn-shortcut-done'),
+    btnCopyShortcutUrl: $('btn-copy-shortcut-url'),
+    shortcutCopyStatus: $('shortcut-copy-status'),
 
     cropModal: $('crop-modal'),
     cropViewport: $('crop-viewport'),
@@ -601,6 +614,67 @@
     return new Blob(parts, { type: 'application/zip' });
   }
 
+  function uniqueOutputEntries(readyItems) {
+    const used = new Set();
+    return readyItems.map((it) => {
+      const stem = sanitizeStem(it.file.name);
+      let candidate = `${stem}-aura.jpg`;
+      let suffix = 2;
+      while (used.has(candidate)) {
+        candidate = `${stem}-${suffix}-aura.jpg`;
+        suffix += 1;
+      }
+      used.add(candidate);
+      return { item: it, name: candidate, blob: it.resultBlob };
+    });
+  }
+
+  function buildReadyFiles() {
+    const ready = state.items.filter((it) => it.status === 'ready' && it.resultBlob);
+    return uniqueOutputEntries(ready).map((entry) => ({
+      item: entry.item,
+      name: entry.name,
+      file: new File([entry.blob], entry.name, { type: 'image/jpeg' }),
+    }));
+  }
+
+  function canShareBatch(entries) {
+    if (
+      !Array.isArray(entries) ||
+      entries.length === 0 ||
+      typeof navigator.canShare !== 'function' ||
+      typeof File !== 'function'
+    ) {
+      return false;
+    }
+    try {
+      const files = entries.map((entry) => (
+        entry.file && entry.file instanceof File
+          ? entry.file
+          : new File([entry.blob], entry.name, { type: 'image/jpeg' })
+      ));
+      return Boolean(navigator.canShare({ files }));
+    } catch {
+      return false;
+    }
+  }
+
+  async function shareAllPhotos() {
+    const entries = buildReadyFiles();
+    if (entries.length === 0) return;
+    if (typeof navigator.share !== 'function') {
+      showNotice('Could not open the share sheet for all photos. Try Download All (.zip) instead.');
+      return;
+    }
+    const files = entries.map((entry) => entry.file);
+    try {
+      await navigator.share({ files, title: 'Aura Ink Photos' });
+    } catch (err) {
+      if (err && err.name === 'AbortError') return; // User cancelled share sheet.
+      showNotice('Could not open the share sheet for all photos. Try Download All (.zip) instead.');
+    }
+  }
+
   async function downloadAllZip() {
     const ready = state.items.filter((it) => it.status === 'ready' && it.resultBlob);
     if (ready.length === 0) return;
@@ -609,18 +683,7 @@
     dom.btnDownloadZip.textContent = 'Building zip…';
 
     try {
-      const used = new Set();
-      const entries = ready.map((it) => {
-        const stem = sanitizeStem(it.file.name);
-        let candidate = `${stem}-aura.jpg`;
-        let suffix = 2;
-        while (used.has(candidate)) {
-          candidate = `${stem}-${suffix}-aura.jpg`;
-          suffix += 1;
-        }
-        used.add(candidate);
-        return { name: candidate, blob: it.resultBlob };
-      });
+      const entries = uniqueOutputEntries(ready);
       const zipBlob = await buildStoreZip(entries);
       triggerBlobDownload(zipBlob, 'inkprep-aura-photos.zip');
     } catch {
@@ -747,13 +810,16 @@
     const canSave = item.status === 'ready' && Boolean(item.resultBlob);
     dom.btnSave.disabled = !canSave;
     const shareAvailable = canSave && supportsFileShare(item);
+    dom.btnSave.textContent = shareAvailable ? 'Send / Save Photo' : 'Download Photo';
+    dom.saveHint.hidden = !shareAvailable;
     dom.btnDownloadLink.hidden = !shareAvailable;
     dom.btnAdjustCrop.disabled = item.status === 'processing' || item.file.size > MAX_FILE_BYTES;
   }
 
   function renderBatch() {
     const total = state.items.length;
-    const readyCount = state.items.filter((it) => it.status === 'ready').length;
+    const readyItems = state.items.filter((it) => it.status === 'ready' && it.resultBlob);
+    const readyCount = readyItems.length;
     const errorCount = state.items.filter((it) => it.status === 'error').length;
     const doneCount = readyCount + errorCount;
 
@@ -771,10 +837,29 @@
     const pct = total > 0 ? Math.round((doneCount / total) * 100) : 0;
     dom.batchProgressFill.style.width = `${pct}%`;
 
+    const shareKey = readyItems.map((it) => `${it.id}:${it.resultUrl || ''}`).join('|');
+    if (readyCount === 0) {
+      batchShareCache = { key: '', supported: false };
+    } else if (shareKey !== batchShareCache.key) {
+      batchShareCache = {
+        key: shareKey,
+        supported: canShareBatch(uniqueOutputEntries(readyItems)),
+      };
+    }
+    const showShareAll = readyCount > 0 && batchShareCache.supported;
+
+    dom.btnShareAll.hidden = !showShareAll;
+    dom.btnShareAll.disabled = !showShareAll;
+    dom.btnShareAll.textContent = readyCount > 0
+      ? `Share All (${readyCount}) to Aura`
+      : 'Share All to Aura';
+
     dom.btnDownloadZip.disabled = readyCount === 0;
     dom.btnDownloadZip.textContent = readyCount > 0
       ? `Download All (${readyCount}) .zip`
       : 'Download All (.zip)';
+    dom.btnDownloadZip.classList.toggle('btn-primary', !showShareAll);
+    dom.btnDownloadZip.classList.toggle('btn-secondary', showShareAll);
 
     const frag = document.createDocumentFragment();
     for (const item of state.items) {
@@ -1133,12 +1218,66 @@
       closeCropModal();
     }
   });
+  // Shortcut Guide Modal
+  function setShortcutCopyStatus(message, isError = false) {
+    if (copyStatusTimer) {
+      window.clearTimeout(copyStatusTimer);
+      copyStatusTimer = null;
+    }
+    if (!message) {
+      dom.shortcutCopyStatus.hidden = true;
+      dom.shortcutCopyStatus.textContent = '';
+      dom.shortcutCopyStatus.classList.remove('is-error');
+      return;
+    }
+    dom.shortcutCopyStatus.textContent = message;
+    dom.shortcutCopyStatus.classList.toggle('is-error', isError);
+    dom.shortcutCopyStatus.hidden = false;
+  }
+
+  function openShortcutModal() {
+    setShortcutCopyStatus('');
+    dom.shortcutModal.hidden = false;
+  }
+
+  function closeShortcutModal() {
+    setShortcutCopyStatus('');
+    dom.shortcutModal.hidden = true;
+  }
+
+  async function copyShortcutUrl() {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      try {
+        await navigator.clipboard.writeText(SHORTCUT_PROCESS_URL);
+        setShortcutCopyStatus('URL copied to clipboard.', false);
+        copyStatusTimer = window.setTimeout(() => setShortcutCopyStatus(''), 3000);
+        return;
+      } catch {
+        // Fall through to manual copy message.
+      }
+    }
+    setShortcutCopyStatus('Could not copy automatically — select and copy the URL above.', true);
+  }
+
+  dom.btnShortcutGuide.addEventListener('click', openShortcutModal);
+  dom.btnShortcutClose.addEventListener('click', closeShortcutModal);
+  dom.btnShortcutDone.addEventListener('click', closeShortcutModal);
+  dom.btnCopyShortcutUrl.addEventListener('click', copyShortcutUrl);
+  dom.shortcutModal.addEventListener('click', (e) => {
+    if (e.target === dom.shortcutModal) {
+      closeShortcutModal();
+    }
+  });
+
   window.addEventListener('resize', () => {
     if (state.cropDraft && state.cropDraft.loaded) layoutCropStage();
   });
   window.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && state.cropDraft) {
+    if (e.key !== 'Escape') return;
+    if (state.cropDraft) {
       closeCropModal();
+    } else if (!dom.shortcutModal.hidden) {
+      closeShortcutModal();
     }
   });
 
@@ -1225,6 +1364,7 @@
   dom.btnPrepAnother.addEventListener('click', resetAll);
 
   // Batch view events
+  dom.btnShareAll.addEventListener('click', shareAllPhotos);
   dom.btnDownloadZip.addEventListener('click', downloadAllZip);
   dom.btnStartOver.addEventListener('click', resetAll);
 })();

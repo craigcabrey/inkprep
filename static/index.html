@@ -80,7 +80,8 @@
         </div>
 
         <div class="single-actions">
-          <button id="btn-save" class="btn btn-primary btn-lg btn-block" type="button" disabled>Save Photo</button>
+          <button id="btn-save" class="btn btn-primary btn-lg btn-block" type="button" disabled>Download Photo</button>
+          <p id="save-hint" class="save-hint" hidden>Pick Aura in the share sheet to send straight to the frame, or Save Image.</p>
           <button id="btn-download-link" class="link-btn" type="button" hidden>Download file</button>
 
           <div class="secondary-row">
@@ -88,6 +89,7 @@
             <button id="btn-prep-another" class="btn btn-secondary" type="button">Prep another</button>
             <button id="btn-single-add" class="btn btn-ghost" type="button">Add more</button>
           </div>
+          <a class="link-btn" href="https://app.auraframes.com" target="_blank" rel="noopener noreferrer">Open Aura Web Uploader →</a>
         </div>
       </section>
     </main>
@@ -106,13 +108,19 @@
           <div id="batch-progress-fill" class="progress-fill"></div>
         </div>
         <div class="batch-actions">
+          <button id="btn-share-all" class="btn btn-primary btn-lg" type="button" hidden disabled>Share All to Aura</button>
           <button id="btn-download-zip" class="btn btn-primary btn-lg" type="button" disabled>Download All (.zip)</button>
           <button id="btn-start-over" class="btn btn-ghost" type="button">Start over</button>
+          <a class="link-btn" href="https://app.auraframes.com" target="_blank" rel="noopener noreferrer">Open Aura Web Uploader →</a>
         </div>
       </section>
 
       <section id="batch-grid" class="batch-grid" aria-label="Photos in batch"></section>
     </main>
+
+    <footer class="app-footer">
+      <button id="btn-shortcut-guide" class="link-btn footer-link" type="button">Set up iPhone Shortcut</button>
+    </footer>
   </div>
 
   <!-- Adjust Crop Modal -->
@@ -152,6 +160,50 @@
         <div class="crop-footer">
           <button id="btn-crop-cancel" class="btn btn-secondary" type="button">Cancel</button>
           <button id="btn-crop-apply" class="btn btn-primary" type="button">Apply crop</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- iPhone Shortcut Setup Modal -->
+  <div id="shortcut-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="shortcut-modal-title" hidden>
+    <div class="modal-card modal-card-narrow">
+      <div class="modal-header">
+        <h2 id="shortcut-modal-title">Set up iPhone Shortcut</h2>
+        <button id="btn-shortcut-close" class="btn btn-icon" type="button" aria-label="Close shortcut guide">×</button>
+      </div>
+
+      <div class="shortcut-body">
+        <p class="shortcut-intro">Create this quick 3-step Apple Shortcut once, then share its iCloud link with family so anyone can send photos straight from Apple Photos.</p>
+
+        <ol class="shortcut-steps">
+          <li class="shortcut-step">
+            <span class="shortcut-step-title">Create a new Shortcut</span>
+            <p class="shortcut-step-text">Name it <em>Prep for Aura Ink</em> and enable <strong>Show in Share Sheet</strong> → <strong>Images</strong>.</p>
+          </li>
+          <li class="shortcut-step">
+            <span class="shortcut-step-title">Add <strong>Get Contents of URL</strong></span>
+            <div class="shortcut-url-row">
+              <code id="shortcut-url" class="shortcut-url">https://ink.craigcabrey.com/api/process</code>
+              <button id="btn-copy-shortcut-url" class="btn btn-secondary btn-sm" type="button">Copy URL</button>
+            </div>
+            <p id="shortcut-copy-status" class="shortcut-copy-status" role="status" aria-live="polite" hidden></p>
+            <ul class="shortcut-fields">
+              <li>Method: <code>POST</code></li>
+              <li>Request Body: <strong>Form</strong> → Add field <code>image</code> (Type: <strong>File</strong>, Value: <strong>Shortcut Input</strong>)</li>
+            </ul>
+          </li>
+          <li class="shortcut-step">
+            <span class="shortcut-step-title">Add <strong>Share</strong></span>
+            <p class="shortcut-step-text">Pass <em>Contents of URL</em> into the Share action.</p>
+          </li>
+        </ol>
+
+        <p class="shortcut-note">Then from Apple Photos, tap <strong>Share → Prep for Aura Ink → Aura</strong>. Works on any photo (including HEIC)!</p>
+        <p class="shortcut-note-muted">For a desktop copy, use <a class="link-btn link-btn-inline" href="https://app.auraframes.com" target="_blank" rel="noopener noreferrer">https://app.auraframes.com</a>.</p>
+
+        <div class="shortcut-footer">
+          <button id="btn-shortcut-done" class="btn btn-primary" type="button">Done</button>
         </div>
       </div>
     </div>

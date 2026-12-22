@@ -487,6 +487,14 @@ body {
   gap: 8px;
 }
 
+.save-hint {
+  margin: 0;
+  max-width: 38ch;
+  text-align: center;
+  font-size: 0.84rem;
+  color: var(--muted);
+}
+
 .secondary-row {
   margin-top: 6px;
   display: flex;
@@ -494,6 +502,23 @@ body {
   justify-content: center;
   gap: 8px;
   width: 100%;
+}
+
+.app-footer {
+  margin-top: 24px;
+  text-align: center;
+}
+
+.footer-link {
+  font-size: 0.82rem;
+  min-height: 36px;
+}
+
+.link-btn-inline {
+  display: inline;
+  min-height: 0;
+  padding: 0;
+  font-size: inherit;
 }
 
 /* Batch View */
@@ -805,6 +830,130 @@ body {
   display: flex;
   justify-content: flex-end;
   gap: 10px;
+}
+
+/* Shortcut Guide Modal */
+.modal-card-narrow {
+  max-width: 520px;
+}
+
+.shortcut-body {
+  padding: 18px 20px calc(20px + env(safe-area-inset-bottom));
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.shortcut-intro {
+  margin: 0;
+  font-size: 0.92rem;
+  color: var(--muted);
+}
+
+.shortcut-steps {
+  margin: 0;
+  padding-left: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.shortcut-step {
+  padding-left: 4px;
+  font-size: 0.92rem;
+  color: var(--ink);
+}
+
+.shortcut-step-title {
+  display: block;
+  font-weight: 600;
+  margin-bottom: 4px;
+}
+
+.shortcut-step-text {
+  margin: 0;
+  color: var(--muted);
+}
+
+.shortcut-url-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 0 6px;
+  padding: 6px 6px 6px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.shortcut-url {
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+  white-space: nowrap;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.8rem;
+  color: var(--ink);
+}
+
+.shortcut-url-row .btn {
+  flex-shrink: 0;
+  min-height: 36px;
+  padding: 0 12px;
+  font-size: 0.82rem;
+}
+
+.shortcut-copy-status {
+  margin: 0 0 6px;
+  font-size: 0.8rem;
+  font-weight: 500;
+  color: var(--success);
+}
+
+.shortcut-copy-status.is-error {
+  color: var(--error);
+}
+
+.shortcut-fields {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 0.88rem;
+  color: var(--muted);
+}
+
+.shortcut-fields code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.84em;
+  color: var(--ink);
+  background: var(--surface);
+  padding: 1px 5px;
+  border-radius: 5px;
+}
+
+.shortcut-note {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface);
+  font-size: 0.88rem;
+  color: var(--ink);
+}
+
+.shortcut-note-muted {
+  margin: 0;
+  font-size: 0.84rem;
+  color: var(--muted);
+}
+
+.shortcut-footer {
+  display: flex;
+  justify-content: flex-end;
+  padding-top: 2px;
 }
 
 @media (max-width: 520px) {
