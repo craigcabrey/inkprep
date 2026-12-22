@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#F6F2EB">
+  <title>InkPrep — Aura Ink Photo Studio</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <div class="shell">
+    <header class="topbar">
+      <div class="brand">
+        <img class="brand-mark" src="/favicon.svg" alt="" width="28" height="28">
+        <span class="wordmark">InkPrep</span>
+      </div>
+      <span class="brand-tag">Aura Ink 10"</span>
+    </header>
+
+    <div id="global-notice" class="notice" role="status" aria-live="polite" hidden></div>
+
+    <!-- Hidden shared file picker -->
+    <input id="file-input" class="visually-hidden" type="file" accept="image/*" multiple>
+
+    <!-- Upload View -->
+    <main id="view-upload" class="view">
+      <section id="drop-zone" class="card upload-card">
+        <div class="upload-frame-art" aria-hidden="true">
+          <div class="art-mat">
+            <div class="art-inner">
+              <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="3" y="4" width="18" height="16" rx="2"></rect>
+                <circle cx="8.5" cy="9.5" r="1.5"></circle>
+                <path d="M21 15l-4.5-4.5L7 20"></path>
+              </svg>
+            </div>
+          </div>
+        </div>
+        <h1>Ready for Aura Ink</h1>
+        <p class="subtitle">Upload a baby photo and we'll gently brighten, balance skin tones, and size it perfectly for your frame.</p>
+        <button id="btn-choose" class="btn btn-primary btn-lg" type="button">Choose Photos</button>
+        <p class="helper-text">Or drop photos here · Up to 25 photos, 25 MB each</p>
+      </section>
+    </main>
+
+    <!-- Single Photo View -->
+    <main id="view-single" class="view" hidden>
+      <div class="single-header">
+        <button id="btn-back-batch" class="btn btn-ghost" type="button" hidden>
+          <span aria-hidden="true">←</span> All photos
+        </button>
+        <p id="single-filename" class="filename-label"></p>
+      </div>
+
+      <section class="card single-card">
+        <div id="single-stage" class="frame-matte landscape">
+          <div class="frame-aperture">
+            <img id="single-image" class="frame-img" alt="Prepared Aura Ink photo" hidden>
+
+            <div id="single-loading" class="stage-overlay" hidden>
+              <div class="spinner" aria-hidden="true"></div>
+              <p id="single-loading-text">Prepping for Aura Ink…</p>
+            </div>
+
+            <div id="single-error" class="stage-overlay error-overlay" hidden>
+              <p id="single-error-text" class="error-copy"></p>
+              <button id="btn-single-retry" class="btn btn-secondary" type="button">Try again</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="toggle-wrap">
+          <div class="pill-toggle" role="tablist" aria-label="Image view mode">
+            <button id="tab-after" class="pill-btn is-active" type="button" role="tab" aria-selected="true" data-mode="after">After</button>
+            <button id="tab-before" class="pill-btn" type="button" role="tab" aria-selected="false" data-mode="before">Before</button>
+            <button id="tab-preview" class="pill-btn" type="button" role="tab" aria-selected="false" data-mode="preview">E-Ink Preview</button>
+          </div>
+          <p id="preview-note" class="preview-note" hidden>Preview only — download is crisp full-tone</p>
+        </div>
+
+        <div class="single-actions">
+          <button id="btn-save" class="btn btn-primary btn-lg btn-block" type="button" disabled>Save Photo</button>
+          <button id="btn-download-link" class="link-btn" type="button" hidden>Download file</button>
+
+          <div class="secondary-row">
+            <button id="btn-adjust-crop" class="btn btn-secondary" type="button">Adjust crop</button>
+            <button id="btn-prep-another" class="btn btn-secondary" type="button">Prep another</button>
+            <button id="btn-single-add" class="btn btn-ghost" type="button">Add more</button>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- Multi-Photo Batch View -->
+    <main id="view-batch" class="view" hidden>
+      <section class="card batch-header-card">
+        <div class="batch-status-row">
+          <div>
+            <h2 id="batch-title">Prepping photos…</h2>
+            <p id="batch-subtitle" class="helper-text"></p>
+          </div>
+          <button id="btn-batch-add" class="btn btn-secondary btn-sm" type="button">Add more</button>
+        </div>
+        <div class="progress-track" aria-hidden="true">
+          <div id="batch-progress-fill" class="progress-fill"></div>
+        </div>
+        <div class="batch-actions">
+          <button id="btn-download-zip" class="btn btn-primary btn-lg" type="button" disabled>Download All (.zip)</button>
+          <button id="btn-start-over" class="btn btn-ghost" type="button">Start over</button>
+        </div>
+      </section>
+
+      <section id="batch-grid" class="batch-grid" aria-label="Photos in batch"></section>
+    </main>
+  </div>
+
+  <!-- Adjust Crop Modal -->
+  <div id="crop-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="crop-modal-title" hidden>
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="crop-modal-title">Adjust crop</h2>
+        <button id="btn-crop-close" class="btn btn-icon" type="button" aria-label="Close crop dialog">×</button>
+      </div>
+
+      <div id="crop-viewport" class="crop-viewport">
+        <div id="crop-stage" class="crop-stage">
+          <img id="crop-image" class="crop-image" alt="Original photo for cropping" draggable="false">
+          <div id="crop-box" class="crop-box" role="application" aria-label="Draggable crop frame">
+            <span class="crop-grid crop-grid-v1" aria-hidden="true"></span>
+            <span class="crop-grid crop-grid-v2" aria-hidden="true"></span>
+            <span class="crop-grid crop-grid-h1" aria-hidden="true"></span>
+            <span class="crop-grid crop-grid-h2" aria-hidden="true"></span>
+          </div>
+        </div>
+      </div>
+
+      <div class="crop-controls">
+        <label class="zoom-row" for="crop-zoom">
+          <span>Zoom</span>
+          <input id="crop-zoom" class="zoom-slider" type="range" min="1" max="2.5" step="0.01" value="1">
+          <span id="crop-zoom-value" class="zoom-value">1.0×</span>
+        </label>
+
+        <div class="crop-tool-row">
+          <button id="btn-crop-rotate" class="btn btn-secondary btn-sm" type="button">Rotate frame (4:3 ↔ 3:4)</button>
+          <button id="btn-crop-reset" class="btn btn-ghost btn-sm" type="button">Reset auto-crop</button>
+        </div>
+
+        <div class="crop-footer">
+          <button id="btn-crop-cancel" class="btn btn-secondary" type="button">Cancel</button>
+          <button id="btn-crop-apply" class="btn btn-primary" type="button">Apply crop</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="/app.js" defer></script>
+</body>
+</html>
