@@ -1,0 +1,6 @@
+.git
+target
+docs
+.github
+*.md
+.DS_Store
