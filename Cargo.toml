@@ -1,0 +1,18 @@
+[package]
+name = "inkprep"
+version = "0.1.0"
+edition = "2024"
+description = "Image preparation pipeline for the Aura Ink 10\" E Ink Spectra 6 frame"
+license = "MIT"
+
+[features]
+default = []
+heif = ["dep:libheif-rs"]
+
+[dependencies]
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "tiff", "bmp"] }
+jpeg-encoder = "0.6"
+kamadak-exif = "0.6"
+fast_image_resize = "5"
+thiserror = "2"
+libheif-rs = { version = "1", optional = true }
