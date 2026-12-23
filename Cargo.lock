@@ -735,6 +735,7 @@ dependencies = [
  "jsonwebtoken",
  "kamadak-exif",
  "libheif-rs",
+ "moxcms",
  "rand 0.8.8",
  "reqwest",
  "rsa",

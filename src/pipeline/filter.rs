@@ -1,7 +1,7 @@
 use super::color::Lab;
 
 const CLAHE_BINS: usize = 256;
-const CLAHE_STRENGTH: f32 = 0.65;
+const CLAHE_STRENGTH: f32 = 0.35;
 
 /// Fast 5x5 edge-preserving bilateral denoise in CIE Lab space.
 /// Range sigma adapts slightly upward for dark indoor shots to smooth skin/shadow noise

@@ -1,9 +1,9 @@
 use std::io::Cursor;
 
 use exif::{In, Reader, Tag};
-use image::{DynamicImage, ImageReader, Limits, RgbImage, imageops};
+use image::{DynamicImage, ImageDecoder, ImageReader, Limits, RgbImage, imageops};
 
-use super::{MAX_INPUT_BYTES, MAX_INPUT_PIXELS, PipelineError};
+use super::{MAX_INPUT_BYTES, MAX_INPUT_PIXELS, PipelineError, color};
 
 const MAX_DIMENSION: u32 = 20_000;
 const MAX_ALLOC_BYTES: u64 = 512 * 1024 * 1024;
@@ -72,12 +72,18 @@ pub fn decode_and_orient(input: &[u8]) -> Result<RgbImage, PipelineError> {
         .map_err(|e| PipelineError::DecodeError(e.to_string()))?;
     reader.limits(limits);
 
-    let dyn_img = reader
-        .decode()
+    let mut decoder = reader
+        .into_decoder()
+        .map_err(|e| PipelineError::DecodeError(e.to_string()))?;
+    let icc_profile = decoder.icc_profile().ok().flatten();
+    let dyn_img = DynamicImage::from_decoder(decoder)
         .map_err(|e| PipelineError::DecodeError(e.to_string()))?;
 
     let orientation = read_exif_orientation(input);
-    let rgb = to_rgb_over_warm_white(dyn_img);
+    let mut rgb = to_rgb_over_warm_white(dyn_img);
+    if let Some(icc) = icc_profile {
+        color::convert_icc_to_srgb(&mut rgb, &icc);
+    }
     Ok(apply_exif_orientation(rgb, orientation))
 }
 
@@ -97,7 +103,10 @@ fn validate_dimensions(width: u32, height: u32) -> Result<(), PipelineError> {
 
 #[cfg(feature = "heif")]
 fn decode_heif(input: &[u8]) -> Result<RgbImage, PipelineError> {
-    use libheif_rs::{ColorSpace, HeifContext, LibHeif, RgbChroma};
+    use libheif_rs::{
+        ColorPrimaries, ColorProfile, ColorSpace, HeifContext, LibHeif, RgbChroma,
+        color_profile_types,
+    };
 
     let ctx = HeifContext::read_from_bytes(input)
         .map_err(|e| PipelineError::DecodeError(e.to_string()))?;
@@ -155,16 +164,39 @@ fn decode_heif(input: &[u8]) -> Result<RgbImage, PipelineError> {
         }
         out.extend_from_slice(&data[start..end]);
     }
-    if has_alpha {
+    let mut rgb = if has_alpha {
         let rgba = image::RgbaImage::from_raw(w, h, out).ok_or_else(|| {
             PipelineError::DecodeError("failed to construct RGBA image from HEIC".into())
         })?;
-        Ok(to_rgb_over_warm_white(DynamicImage::ImageRgba8(rgba)))
+        to_rgb_over_warm_white(DynamicImage::ImageRgba8(rgba))
     } else {
         RgbImage::from_raw(w, h, out).ok_or_else(|| {
             PipelineError::DecodeError("failed to construct RGB image from HEIC".into())
-        })
+        })?
+    };
+
+    let mut handled_icc = false;
+    if let Some(raw) = handle.color_profile_raw() {
+        let typ = raw.profile_type();
+        if (typ == color_profile_types::R_ICC || typ == color_profile_types::PROF)
+            && !raw.data.is_empty()
+        {
+            color::convert_icc_to_srgb(&mut rgb, &raw.data);
+            handled_icc = true;
+        }
     }
+    if !handled_icc {
+        if let Some(nclx) = handle.color_profile_nclx() {
+            if matches!(
+                nclx.color_primaries(),
+                ColorPrimaries::SMPTE_EG_432_1 | ColorPrimaries::SMPTE_RP_431_2
+            ) {
+                color::convert_display_p3_to_srgb(&mut rgb);
+            }
+        }
+    }
+
+    Ok(rgb)
 }
 
 #[cfg(not(feature = "heif"))]
